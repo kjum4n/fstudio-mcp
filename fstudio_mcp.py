@@ -225,7 +225,7 @@ def call(name,a):
   out=allowed(a['output_directory'],True)
   if out.exists():raise ValueError('Output directory must be new')
   src=HOME/'upstream/assets/fstudio-tables.py';pin=json.loads((HOME/'UPSTREAM.json').read_text(encoding='utf-8'))
-  if SHA(src)!=pin['decoder_sha256']:raise ValueError('Upstream decoder differs from reviewed revision')
+  if hashlib.sha256(src.read_text(encoding='utf-8').encode('utf-8')).hexdigest()!=pin['decoder_sha256']:raise ValueError('Upstream decoder differs from reviewed revision')
   out.parent.mkdir(parents=True,exist_ok=True)
   with tempfile.TemporaryDirectory(prefix='decode-',dir=WORK_ROOT) as temp:
    temp=Path(temp);snap=snapshot(p,temp/'project')

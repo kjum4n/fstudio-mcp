@@ -229,7 +229,7 @@ def call(name,a):
   out.parent.mkdir(parents=True,exist_ok=True)
   with tempfile.TemporaryDirectory(prefix='decode-',dir=WORK_ROOT) as temp:
    temp=Path(temp);snap=snapshot(p,temp/'project')
-   run=subprocess.run([sys.executable,str(src),str(snap),str(temp/'export')],capture_output=True,text=True,encoding='utf-8',timeout=40)
+   run=subprocess.run([sys.executable,str(src),str(snap),str(temp/'export')],capture_output=True,text=True,encoding='utf-8',env=dict(os.environ,PYTHONUTF8='1'),timeout=40)
    if run.returncode:raise ValueError('Upstream decode failed: '+run.stderr[-3000:])
    shutil.copytree(temp/'export',out)
   return {'output':str(out),'files':[f.name for f in out.iterdir()],'warning':'Upstream may suppress SQL errors; use project_inspect/validate to diagnose. Binary address extraction is heuristic, not a binding proof.'}

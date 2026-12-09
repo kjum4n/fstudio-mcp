@@ -2,6 +2,6 @@
   "repository": "https://github.com/taoziliyouchong/dsh-plc-decode",
   "commit": "192abe413187a51991b52e9ad5b599c5a190f8c4",
   "decoder": "assets/fstudio-tables.py",
-  "decoder_sha256": "f12a129e00b97f04451d9e3a391e4362ce19da6bf97d96d40616ebbba039d46d",
+  "decoder_sha256": "67ec8905eb881dbeab67748908fb0cb67df718ddb895ca1c2cecbd7fcf9178f2",
   "license": "MIT"
 }

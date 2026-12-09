@@ -76,7 +76,7 @@ powershell -File C:/Tools/fstudio-mcp/build_native_probe.ps1
 python -m unittest discover -p "test_*.py" -v
 ```
 
-19 тестов проверяют адреса, копии, отсутствие изменений исходника, dry run,
+20 тестов проверяют адреса, копии, отсутствие изменений исходника, dry run,
 SHA256, точность замен, пространства имён, ошибочные аргументы и SQLite.
 Они не требуют установленного FStudio или оборудования. Дополнительно
 выполнен stdio handshake и проверены штатный DTO helper и ARM-компиляция

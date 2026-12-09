@@ -61,4 +61,10 @@ class Tests(unittest.TestCase):
  def test_duplicate_ids(self):
   f=self.p/self.rel;s=f.read_text(encoding='utf-8').replace('<UniqueId>g1</UniqueId>','<UniqueId>s1</UniqueId>');f.write_text(s,encoding='utf-8');self.assertFalse(m.call('fstudio_validate',{'project_path':str(self.p)})['ok'])
 
+ def test_pinned_upstream_runs_on_copy(self):
+  before=m.fingerprint(self.p)
+  result=m.call('fstudio_upstream_decode',{'project_path':str(self.p),'output_directory':str(self.work/'export')})
+  self.assertEqual(m.fingerprint(self.p),before)
+  self.assertEqual(len(result['files']),4)
+
 if __name__=='__main__':unittest.main(verbosity=2)

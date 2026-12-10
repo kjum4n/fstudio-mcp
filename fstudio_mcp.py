@@ -1,10 +1,12 @@
-"""Local FStudio MCP. Standard library only. No GUI or device/network actions.
+"""Local FStudio MCP. Standard library only. No GUI or device actions.
+Optional context queries use only a fixed loopback editor endpoint.
 Upstream decoder: taoziliyouchong/dsh-plc-decode (MIT), pinned in UPSTREAM.json.
 Source XML is authoritative for editing; SQLite may be an older editor cache.
 """
 from pathlib import Path
 from contextlib import closing
 import argparse,copy,hashlib,json,os,re,shutil,sqlite3,subprocess,sys,tempfile,xml.etree.ElementTree as ET
+import fstudio_reference as reference
 
 HOME=Path(__file__).resolve().parent
 NS='http://schemas.flexem.com/fs/model/1'
@@ -161,11 +163,18 @@ def shortpath(p):
  return str(p)
 
 def call(name,a):
- if name=='fstudio_capabilities':return {'version':'0.1.0','upstream':'dsh-plc-decode 192abe413187a51991b52e9ad5b599c5a190f8c4','read':['source XML','SQLite read-only','macros','addresses','diff'],'write':'scratch copies only, optimistic SHA256, dry run default','native_macro_compile':'available when native-root configured; isolated ARM .so only','native_dto_check':'available when native-root configured; structural serialization only','native_full_build':'not implemented/verified','offline_simulator':'not implemented/verified','gui_actions':False,'device_network_actions':False,'work_root':str(WORK_ROOT)}
+ if name=='fstudio_capabilities':return {'version':'0.2.0','upstream':'dsh-plc-decode 192abe413187a51991b52e9ad5b599c5a190f8c4','read':['source XML','SQLite read-only','macros','addresses','diff','installed system register catalogue','installed macro API help'],'write':'scratch copies only, optimistic SHA256, dry run default','native_macro_compile':'available when native-root configured; isolated ARM .so only','native_dto_check':'available when native-root configured; structural serialization only','native_full_build':'not implemented/verified','offline_simulator':'not implemented/verified','editor_bridge':'optional fixed loopback HTTP; status and work-copy search only; live search not verified','gui_actions':False,'device_network_actions':False,'native_root':str(NATIVE_ROOT) if NATIVE_ROOT else None,'work_root':str(WORK_ROOT)}
+ if name=='fstudio_installation_info':return reference.installation(NATIVE_ROOT)
+ if name=='fstudio_system_registers':return reference.registers(NATIVE_ROOT,**a)
+ if name=='fstudio_macro_api':return reference.macro_api(NATIVE_ROOT,**a)
+ if name=='fstudio_editor_status':return reference.editor_status()
  if name=='fstudio_project_copy':
   p=project(a['project_path']);before=fingerprint(p);dest=snapshot(p,a['destination'])
   return {'copy':str(dest),'source_preserved':before==fingerprint(p),'database':db_info(dest)}
  p=project(a['project_path'])
+ if name=='fstudio_editor_search':
+  allowed(p,True)
+  return reference.editor_search(p,a['kind'],a['query'])
  if name=='fstudio_project_inspect':return {'project':str(p),'files':len(fingerprint(p)),'screens':screens(p),'macros':macros(p),'database':db_info(p)}
  if name=='fstudio_controls':
   rows=controls(p,a.get('screen'));start=a.get('offset',0);limit=a.get('limit',100)
@@ -239,6 +248,11 @@ P={'type':'string'};B={'type':'boolean'};I={'type':'integer','minimum':1}
 def tool(name,description,properties,required,write=False):return {'name':name,'description':description,'inputSchema':{'type':'object','properties':properties,'required':required,'additionalProperties':False},'annotations':{'readOnlyHint':not write,'destructiveHint':write,'openWorldHint':False}}
 TOOLS=[
  tool('fstudio_capabilities','Verified capabilities and explicit unsupported build/simulator status.',{},[]),
+ tool('fstudio_installation_info','Inspect configured native installation and AI/MCP component presence. Does not start applications.',{},[]),
+ tool('fstudio_system_registers','Search installed vendor system register reference. Exact addresses include containing register ranges; no device reads or writes.',{'query':P,'language':{'type':'string','enum':['en','zh']},'offset':{'type':'integer','minimum':0},'limit':{'type':'integer','minimum':1,'maximum':100}},[]),
+ tool('fstudio_macro_api','Search installed vendor macro function help, parameter types and examples. Does not compile or execute macros.',{'query':P,'language':{'type':'string','enum':['en','zh']},'offset':{'type':'integer','minimum':0},'limit':{'type':'integer','minimum':1,'maximum':20}},[]),
+ tool('fstudio_editor_status','Check fixed local FStudio AI macro HTTP bridge on 127.0.0.1:8273. Does not start editor or authenticate.',{},[]),
+ tool('fstudio_editor_search','Search native editor context after verifying current project is the requested work copy. Requires already running native bridge; live compatibility not yet verified.',{'project_path':P,'kind':{'type':'string','enum':['tags','aliases','registers','functions','devices']},'query':P},['project_path','kind','query']),
  tool('fstudio_project_inspect','Read source screens/macros and read-only SQLite counts; cache can be stale.',{'project_path':P},['project_path']),
  tool('fstudio_controls','Read screen controls, labels, geometry and XML address bindings; paginated.',{'project_path':P,'screen':P,'offset':{'type':'integer','minimum':0},'limit':{'type':'integer','minimum':1,'maximum':500}},['project_path']),
  tool('fstudio_macros','Read macro metadata and optionally source without execution.',{'project_path':P,'include_source':B},['project_path']),
@@ -266,7 +280,7 @@ def handle(m):
  if not isinstance(m,dict):return {'jsonrpc':'2.0','id':None,'error':{'code':-32600,'message':'Expected request object'}}
  if 'id' not in m:return None
  result={};method=m.get('method');params=m.get('params') or {}
- if method=='initialize':result={'protocolVersion':params.get('protocolVersion','2024-11-05'),'capabilities':{'tools':{}},'serverInfo':{'name':'fstudio','version':'0.1.0'},'instructions':'No device connections, GUI, downloads, full native build or simulator tools. Edits require scratch copy and native editor resave/build.'}
+ if method=='initialize':result={'protocolVersion':params.get('protocolVersion','2024-11-05'),'capabilities':{'tools':{}},'serverInfo':{'name':'fstudio','version':'0.2.0'},'instructions':'No device connections, GUI, downloads, full native build or simulator tools. Vendor reference lookup works offline. Optional editor context search uses only fixed loopback and verified work copies. Edits require scratch copy and native editor resave/build.'}
  elif method=='tools/list':result={'tools':TOOLS}
  elif method=='ping':pass
  elif method=='tools/call':

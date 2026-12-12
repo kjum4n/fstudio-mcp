@@ -11,6 +11,7 @@ import fstudio_reference as reference
 import fstudio_project_tools as project_tools
 import fstudio_links as links
 import fstudio_audit as audit_tools
+import fstudio_native as native_tools
 
 HOME=Path(__file__).resolve().parent
 NS='http://schemas.flexem.com/fs/model/1'
@@ -97,7 +98,7 @@ def macros(p,source=False):
   result.append(row)
  return result
 
-def snapshot(p,destination):
+def snapshot(p,destination,*,clean=False):
  target=allowed(destination,True)
  if target.exists():raise ValueError('Destination must not exist')
  if target.is_relative_to(p):raise ValueError('Copy destination cannot be inside source')
@@ -109,7 +110,11 @@ def snapshot(p,destination):
  target.parent.mkdir(parents=True,exist_ok=True)
  tmp=Path(tempfile.mkdtemp(prefix='.copy-',dir=target.parent))
  try:
-  shutil.copytree(p,tmp,dirs_exist_ok=True,ignore=shutil.ignore_patterns('Backups','*.s3db','*.s3db-*'))
+  def ignore(folder,names):
+   skip=set(shutil.ignore_patterns('Backups','*.s3db','*.s3db-*')(folder,names))
+   if clean and Path(folder)==p:skip.update(n for n in names if n.lower() in ('bin','temp'))
+   return skip
+  shutil.copytree(p,tmp,dirs_exist_ok=True,ignore=ignore)
   src=p/'HMI/System/fs2.s3db'
   if src.exists():
    with closing(sqlite3.connect(src.as_uri()+'?mode=ro',uri=True)) as a,closing(sqlite3.connect(tmp/'HMI/System/fs2.s3db')) as b:a.backup(b)
@@ -169,7 +174,14 @@ def shortpath(p):
  return str(p)
 
 def call(name,a):
- if name=='fstudio_capabilities':return {'version':'0.6.0','upstream':'dsh-plc-decode 192abe413187a51991b52e9ad5b599c5a190f8c4','read':['source XML','SQLite read-only','macros','addresses','diff','installed system register catalogue','installed macro API help','offline project context','control property paths','address usage and literal macro offsets','system field search','project map','static audit and OWLE/CSV comparison'],'write':'scratch copies only, optimistic SHA256, dry run default; selected control geometry and labels','native_macro_compile':'available when native-root configured; isolated ARM .so only','native_dto_check':'available when native-root configured; structural serialization only','native_full_build':'not implemented/verified','offline_simulator':'not implemented/verified','editor_bridge':'optional fixed loopback HTTP; status and work-copy search only; live search not verified','gui_actions':False,'device_network_actions':False,'native_root':str(NATIVE_ROOT) if NATIVE_ROOT else None,'work_root':str(WORK_ROOT)}
+ if name=='fstudio_capabilities':return {'version':'0.8.0','upstream':'dsh-plc-decode 192abe413187a51991b52e9ad5b599c5a190f8c4','read':['source XML','SQLite read-only','macros','addresses','diff','installed system register catalogue','installed macro API help','offline project context','control property paths','address usage and literal macro offsets','system field search','project map','static audit and OWLE/CSV comparison'],'write':'scratch copies only, optimistic SHA256, dry run default; selected control geometry and labels','native_macro_compile':'available when native-root configured; isolated ARM .so only','native_dto_check':'available when native-root configured; structural serialization only','native_full_build':'Windows FStudio F6 on fresh work copy','offline_simulator':'FSGUI SimPlc with LW access. Optional test_profile shuku_pr103 for virtual registers and screen tests. Test copies must not be deployed.','editor_bridge':'optional fixed loopback HTTP; status and work-copy search only; live search not verified','gui_actions':'native build and offline simulation only','device_network_actions':False,'native_root':str(NATIVE_ROOT) if NATIVE_ROOT else None,'work_root':str(WORK_ROOT)}
+ if name in ('fstudio_simulator_read','fstudio_simulator_write','fstudio_virtual_plc','fstudio_screen_test'):
+  return native_tools.bench.run(native_tools.session,name,a)
+ if name=='fstudio_build':return native_tools.session.build(argparse.Namespace(**globals()),a)
+ if name=='fstudio_build_verify':return native_tools.session.verify(argparse.Namespace(**globals()),a['build_id'])[1]
+ if name=='fstudio_simulator_start':return native_tools.session.start(argparse.Namespace(**globals()),a)
+ if name=='fstudio_simulator_status':return native_tools.session.status()
+ if name=='fstudio_simulator_stop':return native_tools.session.stop()
  if name=='fstudio_installation_info':return reference.installation(NATIVE_ROOT)
  if name=='fstudio_system_registers':return reference.registers(NATIVE_ROOT,**a)
  if name=='fstudio_macro_api':return reference.macro_api(NATIVE_ROOT,**a)
@@ -258,8 +270,18 @@ def call(name,a):
 
 P={'type':'string'};B={'type':'boolean'};I={'type':'integer','minimum':1}
 def tool(name,description,properties,required,write=False):return {'name':name,'description':description,'inputSchema':{'type':'object','properties':properties,'required':required,'additionalProperties':False},'annotations':{'readOnlyHint':not write,'destructiveHint':write,'openWorldHint':False}}
+REGISTER_ARGS={'space':{'type':'string','enum':['LW','PLC']}, 'address':{'type':'integer','minimum':0,'maximum':65535},'words':{'type':'integer','minimum':1,'maximum':2}}
 TOOLS=[
- tool('fstudio_capabilities','Verified capabilities and explicit unsupported build/simulator status.',{},[]),
+ tool('fstudio_capabilities','Server capabilities and native build/simulation scope.',{},[]),
+ tool('fstudio_simulator_read','Read one or two unsigned little-endian words in active FSGUI LW or virtual PLC. PLC requires shuku_pr103.',REGISTER_ARGS,['space','address']),
+ tool('fstudio_simulator_write','Write and read back one or two unsigned little-endian words in this session simulator only. PLC requires shuku_pr103.',{**REGISTER_ARGS,'value':{'type':'integer','minimum':0,'maximum':4294967295}},['space','address','value'],True),
+ tool('fstudio_virtual_plc','Local PR103 register model for SHUKU 26007. Online drives heartbeat, freeze holds it, offline breaks transfer. Test checks loss and recovery and restores mode. No PLC code execution.',{'action':{'type':'string','enum':['online','freeze','offline','status','test']}},['action'],True),
+ tool('fstudio_screen_test','Test shuku_pr103 FSGUI buttons and WindowInit markers. Pass 2-20 Basic screen names in order separated by > starting with current screen. Stops at first failure.',{'route':P},['route'],True),
+ tool('fstudio_build','Compile trusted project in a new copy without Bin using installed Windows FStudio F6. Opens and closes its own editor. Requires interactive desktop and no running editor. Returns session build_id. Optional shuku_pr103 creates an instrumented test-only copy. Never deploy that copy.',{'project_path':P,'test_profile':{'type':'string','enum':['shuku_pr103']},'trusted_project':B,'timeout_seconds':{'type':'integer','minimum':20,'maximum':180}},['project_path','trusted_project'],True),
+ tool('fstudio_build_verify','Verify source, copy, Bin and macro hashes for this session build.',{'build_id':P},['build_id']),
+ tool('fstudio_simulator_start','Open verified FSGUI SimPlc offline. Runs native macro code on this computer. Only for trusted projects. Auto-stops after seconds or session exit.',{'build_id':P,'run_trusted_macros':B,'seconds':{'type':'integer','minimum':10,'maximum':1800}},['build_id','run_trusted_macros'],True),
+ tool('fstudio_simulator_status','Inspect only the simulator started by this MCP session.',{},[]),
+ tool('fstudio_simulator_stop','Close only the simulator started by this MCP session.',{},[],True),
  tool('fstudio_installation_info','Inspect configured native installation and AI/MCP component presence. Does not start applications.',{},[]),
  tool('fstudio_system_registers','Search installed vendor system register reference. Exact addresses include containing register ranges; no device reads or writes.',{'query':P,'language':{'type':'string','enum':['en','zh']},'offset':{'type':'integer','minimum':0},'limit':{'type':'integer','minimum':1,'maximum':100}},[]),
  tool('fstudio_macro_api','Search installed vendor macro function help, parameter types and examples. Does not compile or execute macros.',{'query':P,'language':{'type':'string','enum':['en','zh']},'offset':{'type':'integer','minimum':0},'limit':{'type':'integer','minimum':1,'maximum':20}},[]),
@@ -298,7 +320,7 @@ def handle(m):
  if not isinstance(m,dict):return {'jsonrpc':'2.0','id':None,'error':{'code':-32600,'message':'Expected request object'}}
  if 'id' not in m:return None
  result={};method=m.get('method');params=m.get('params') or {}
- if method=='initialize':result={'protocolVersion':params.get('protocolVersion','2024-11-05'),'capabilities':{'tools':{}},'serverInfo':{'name':'fstudio','version':'0.6.0'},'instructions':'No device connections, GUI, downloads, full native build or simulator tools. Vendor reference lookup works offline. Optional editor context search uses only fixed loopback and verified work copies. Edits require scratch copy and native editor resave/build.'}
+ if method=='initialize':result={'protocolVersion':params.get('protocolVersion','2024-11-05'),'capabilities':{'tools':{}},'serverInfo':{'name':'fstudio','version':'0.8.0'},'instructions':'No device actions or downloads. Native Windows builds and SimPlc open windows and require trusted projects. Simulation executes native macros. Vendor reference lookup works offline. Optional editor context search uses only fixed loopback and verified work copies. Edits require scratch copy and native editor resave/build.'}
  elif method=='tools/list':result={'tools':TOOLS}
  elif method=='ping':pass
  elif method=='tools/call':

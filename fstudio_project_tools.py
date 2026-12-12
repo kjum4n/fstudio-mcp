@@ -1,6 +1,8 @@
 """Offline context and narrowly scoped control edits; no vendor cloud or GUI."""
 from decimal import Decimal, InvalidOperation
 import json
+import fstudio_links as links
+from fstudio_links import indexed_nodes
 from pathlib import Path
 
 GEOMETRY = ('X', 'Y', 'Width', 'Height')
@@ -27,19 +29,60 @@ def selected(m, project_path, relative, control_id, write=False):
     return p, f, root, matches[0], digest
 
 
-def leaves(node, prefix=''):
-    """Indexed XML paths identify translated/state-specific fields exactly."""
-    rows = []
-    counts = {}
-    for child in node:
-        name = child.tag.split('}')[-1]
-        counts[name] = counts.get(name, 0) + 1
-        path = prefix + '/' + name + '[' + str(counts[name]) + ']'
-        if len(child):
-            rows.extend(leaves(child, path))
-        else:
-            rows.append({'path': path, 'value': child.text or ''})
-    return rows
+def leaves(node):
+    return [{'path': path, 'value': child.text or ''}
+            for path, child in indexed_nodes(node) if not len(child)]
+
+
+def address_usage(m, project, args):
+    expected = {
+        'address': args['address'].strip(),
+        'register': args.get('register_id', '').strip(),
+        'device': args.get('device_id', '').strip(),
+    }
+    screen = args.get('screen')
+    if not expected['address']:
+        raise ValueError('Expected a non-empty MainAddress value')
+    if any(key in args and not expected[field]
+           for key, field in [('register_id', 'register'), ('device_id', 'device')]):
+        raise ValueError('Register and device filters must be non-empty when supplied')
+
+    kind = args.get('kind', 'all')
+    if kind not in ('all', 'controls', 'macros', 'system'):
+        raise ValueError('Unknown address search kind')
+    if screen is not None and kind not in ('all', 'controls'):
+        raise ValueError('Screen selector applies to controls only')
+
+    def matches_binding(binding):
+        return all(not value or (binding[key] or '').strip() == value
+                   for key, value in expected.items())
+
+    matches = []
+    if kind in ('all', 'controls'):
+        for row in m.controls(project, screen, address_paths=True):
+            bindings = [dict(b, evidence='xml') for b in row['addresses'] if matches_binding(b)]
+            if bindings:
+                matches.append({**row, 'kind': 'control', 'addresses': bindings})
+    if screen is None:
+        for area in ('macros', 'system'):
+            if kind not in ('all', area):
+                continue
+            grouped = {}
+            for src, relation, b in links.edges(m, project, area):
+                if relation == 'address' and matches_binding(b):
+                    grouped.setdefault(src['file'], dict(src, addresses=[]))['addresses'].append(b)
+            matches.extend(grouped.values())
+
+    offset, limit = args.get('offset', 0), args.get('limit', 50)
+    return {
+        'total': len(matches),
+        'total_bindings': sum(len(row['addresses']) for row in matches),
+        'offset': offset,
+        'results': matches[offset:offset + limit],
+        'scope': links.SCOPE,
+        'xml_bindings': sum(b['evidence'] == 'xml' for r in matches for b in r['addresses']),
+        'literal_offsets': sum(b['evidence'] == 'literal_offset' for r in matches for b in r['addresses']),
+    }
 
 
 def positions(m, control):
@@ -64,7 +107,7 @@ def inspect(m, a):
 def search(m, p, a):
     query = a['query'].strip()
     kind = a.get('kind', 'all')
-    if not query or len(query) > 500 or kind not in ('all', 'controls', 'macros'):
+    if not query or len(query) > 500 or kind not in ('all', 'controls', 'macros', 'system'):
         raise ValueError('Expected non-empty literal query up to 500 characters and valid kind')
     rows = []
     needle = query.casefold()
@@ -81,9 +124,13 @@ def search(m, p, a):
                        if needle in line.casefold()]
             rows.append({'kind': 'macro', **row, 'matching_lines': matches[:20],
                          'matching_line_count': len(matches)})
+    if kind in ('all', 'system'):
+        for field in links.system_fields(m, p):
+            if needle in ' '.join(field.values()).casefold():
+                rows.append(field)
     offset, limit = a.get('offset', 0), a.get('limit', 50)
     return {'total': len(rows), 'offset': offset, 'results': rows[offset:offset + limit],
-            'scope': 'Literal search of source controls/addresses and macro code; no cloud, editor index or inferred address mapping.'}
+            'scope': 'Literal search of source controls/addresses, macro code and system paths with selected technical fields.'}
 
 
 def number(value):

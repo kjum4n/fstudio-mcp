@@ -5,9 +5,12 @@ Source XML is authoritative for editing; SQLite may be an older editor cache.
 """
 from pathlib import Path
 from contextlib import closing
+from itertools import chain
 import argparse,copy,hashlib,json,os,re,shutil,sqlite3,subprocess,sys,tempfile,xml.etree.ElementTree as ET
 import fstudio_reference as reference
 import fstudio_project_tools as project_tools
+import fstudio_links as links
+import fstudio_audit as audit_tools
 
 HOME=Path(__file__).resolve().parent
 NS='http://schemas.flexem.com/fs/model/1'
@@ -67,7 +70,7 @@ def screens(p):
   result.append({'file':str(f.relative_to(p)),'sha256':SHA(f),'name':text(r,'Name'),'id':text(r,'UniqueId'),'kind':f.parent.name,'width':text(r,'Width'),'height':text(r,'Height'),'controls':len(gs) if gs is not None else 0})
  return result
 
-def controls(p,screen=None):
+def controls(p,screen=None,*,address_paths=False):
  result=[]
  for s in screens(p):
   if screen is not None and screen not in [s['id'],s['name'],s['file']]:continue
@@ -75,10 +78,12 @@ def controls(p,screen=None):
   for g in ([] if gs is None else gs):
    labels=[e.text for e in g.iter() if e.tag in [Q('LabelContent'),Q('Text')] and e.text]
    addresses=[]
-   for a in g.iter():
+   nodes=chain([('/',g)],project_tools.indexed_nodes(g)) if address_paths else ((None,e) for e in g.iter())
+   for path,a in nodes:
     main=a.find(Q('MainAddress'));reg=a.find(Q('RegisterId'))
     if main is not None and reg is not None:
      addresses.append({'register':reg.text,'address':main.text,'device':text(a,'DeviceId'),'abbreviation':text(a,'Abbreviation'),'source_element':a.tag.split('}')[-1]})
+     if path is not None:addresses[-1]['property_path']=path
    pos=g.find('.//'+Q('Position'))
    result.append({'screen':s['name'],'file':s['file'],'id':text(g,'UniqueId'),'type':g.get('{http://www.w3.org/2001/XMLSchema-instance}type',g.tag.split('}')[-1]),'labels':list(dict.fromkeys(labels)),'position':{k:text(pos,k) for k in ['X','Y','Width','Height']} if pos is not None else {},'addresses':addresses})
  return result
@@ -164,7 +169,7 @@ def shortpath(p):
  return str(p)
 
 def call(name,a):
- if name=='fstudio_capabilities':return {'version':'0.3.0','upstream':'dsh-plc-decode 192abe413187a51991b52e9ad5b599c5a190f8c4','read':['source XML','SQLite read-only','macros','addresses','diff','installed system register catalogue','installed macro API help','offline project context','control property paths'],'write':'scratch copies only, optimistic SHA256, dry run default; selected control geometry and labels','native_macro_compile':'available when native-root configured; isolated ARM .so only','native_dto_check':'available when native-root configured; structural serialization only','native_full_build':'not implemented/verified','offline_simulator':'not implemented/verified','editor_bridge':'optional fixed loopback HTTP; status and work-copy search only; live search not verified','gui_actions':False,'device_network_actions':False,'native_root':str(NATIVE_ROOT) if NATIVE_ROOT else None,'work_root':str(WORK_ROOT)}
+ if name=='fstudio_capabilities':return {'version':'0.6.0','upstream':'dsh-plc-decode 192abe413187a51991b52e9ad5b599c5a190f8c4','read':['source XML','SQLite read-only','macros','addresses','diff','installed system register catalogue','installed macro API help','offline project context','control property paths','address usage and literal macro offsets','system field search','project map','static audit and OWLE/CSV comparison'],'write':'scratch copies only, optimistic SHA256, dry run default; selected control geometry and labels','native_macro_compile':'available when native-root configured; isolated ARM .so only','native_dto_check':'available when native-root configured; structural serialization only','native_full_build':'not implemented/verified','offline_simulator':'not implemented/verified','editor_bridge':'optional fixed loopback HTTP; status and work-copy search only; live search not verified','gui_actions':False,'device_network_actions':False,'native_root':str(NATIVE_ROOT) if NATIVE_ROOT else None,'work_root':str(WORK_ROOT)}
  if name=='fstudio_installation_info':return reference.installation(NATIVE_ROOT)
  if name=='fstudio_system_registers':return reference.registers(NATIVE_ROOT,**a)
  if name=='fstudio_macro_api':return reference.macro_api(NATIVE_ROOT,**a)
@@ -173,6 +178,9 @@ def call(name,a):
   p=project(a['project_path']);before=fingerprint(p);dest=snapshot(p,a['destination'])
   return {'copy':str(dest),'source_preserved':before==fingerprint(p),'database':db_info(dest)}
  p=project(a['project_path'])
+ if name=='fstudio_project_audit':return audit_tools.audit(argparse.Namespace(**globals()),p,a)
+ if name=='fstudio_project_map':return links.project_map(argparse.Namespace(**globals()),p,a)
+ if name=='fstudio_address_usage':return project_tools.address_usage(argparse.Namespace(**globals()),p,a)
  if name=='fstudio_project_search':return project_tools.search(argparse.Namespace(**globals()),p,a)
  if name=='fstudio_control_inspect':return project_tools.inspect(argparse.Namespace(**globals()),a)
  if name=='fstudio_control_update':return project_tools.update(argparse.Namespace(**globals()),a)
@@ -257,7 +265,10 @@ TOOLS=[
  tool('fstudio_macro_api','Search installed vendor macro function help, parameter types and examples. Does not compile or execute macros.',{'query':P,'language':{'type':'string','enum':['en','zh']},'offset':{'type':'integer','minimum':0},'limit':{'type':'integer','minimum':1,'maximum':20}},[]),
  tool('fstudio_editor_status','Check fixed local FStudio AI macro HTTP bridge on 127.0.0.1:8273. Does not start editor or authenticate.',{},[]),
  tool('fstudio_editor_search','Search native editor context after verifying current project is the requested work copy. Requires already running native bridge; live compatibility not yet verified.',{'project_path':P,'kind':{'type':'string','enum':['tags','aliases','registers','functions','devices']},'query':P},['project_path','kind','query']),
- tool('fstudio_project_search','Offline literal context search in source controls, address fields and macro code. No AI account or running editor required.',{'project_path':P,'query':P,'kind':{'type':'string','enum':['all','controls','macros']},'offset':{'type':'integer','minimum':0},'limit':{'type':'integer','minimum':1,'maximum':100}},['project_path','query']),
+ tool('fstudio_project_audit','Read-only structure and multiple writer audit. For missing, overlapping or unused PLC words supply plc_path (PR103 OWLE or UTF-8 CSV name,address,words,access), device_id and register_id. Add xml_delta and macro_delta separately to normalize addresses. Static candidates only. Counts cover all categories.',{'project_path':P,'plc_path':P,'device_id':P,'register_id':P,'xml_delta':{'type':'integer','minimum':-65535,'maximum':65535},'macro_delta':{'type':'integer','minimum':-65535,'maximum':65535},'category':{'type':'string','enum':['all','structure','conflict','coverage','unused','mismatch']},'offset':{'type':'integer','minimum':0},'limit':{'type':'integer','minimum':1,'maximum':100}},['project_path']),
+ tool('fstudio_project_map','Read source-to-target references with counts, file paths and IDs. Optional literal query matches either endpoint. Macro offsets are static candidates.',{'project_path':P,'relation':{'type':'string','enum':['all','screen','macro','address','tag','label','device']},'query':P,'offset':{'type':'integer','minimum':0},'limit':{'type':'integer','minimum':1,'maximum':100}},['project_path']),
+ tool('fstudio_address_usage','Find XML MainAddress bindings and separately marked literal macro offsets. Filter by register/device. Screen restricts to controls. Paginated by control or file.',{'project_path':P,'address':P,'kind':{'type':'string','enum':['all','controls','macros','system']},'register_id':P,'device_id':P,'screen':P,'offset':{'type':'integer','minimum':0},'limit':{'type':'integer','minimum':1,'maximum':100}},['project_path','address']),
+ tool('fstudio_project_search','Offline literal context search in source controls, address fields, macro code and selected system settings. No AI account or running editor required.',{'project_path':P,'query':P,'kind':{'type':'string','enum':['all','controls','macros','system']},'offset':{'type':'integer','minimum':0},'limit':{'type':'integer','minimum':1,'maximum':100}},['project_path','query']),
  tool('fstudio_control_inspect','Inspect one top-level control by ID, indexed property paths and geometry candidates from source XML.',{'project_path':P,'file':P,'control_id':P,'query':P,'offset':{'type':'integer','minimum':0},'limit':{'type':'integer','minimum':1,'maximum':500}},['project_path','file','control_id']),
  tool('fstudio_control_update','Preview or update geometry/exact labels of one control in a work copy. Requires SHA256; rejects ambiguous geometry and rectangles outside screen. Native resave/build required.',{'project_path':P,'file':P,'control_id':P,'expected_sha256':P,'x':{'type':'integer','minimum':0,'maximum':32768},'y':{'type':'integer','minimum':0,'maximum':32768},'width':{'type':'integer','minimum':1,'maximum':32768},'height':{'type':'integer','minimum':1,'maximum':32768},'old_label':P,'new_label':P,'expected_matches':I,'dry_run':B},['project_path','file','control_id','expected_sha256'],True),
  tool('fstudio_project_inspect','Read source screens/macros and read-only SQLite counts; cache can be stale.',{'project_path':P},['project_path']),
@@ -287,7 +298,7 @@ def handle(m):
  if not isinstance(m,dict):return {'jsonrpc':'2.0','id':None,'error':{'code':-32600,'message':'Expected request object'}}
  if 'id' not in m:return None
  result={};method=m.get('method');params=m.get('params') or {}
- if method=='initialize':result={'protocolVersion':params.get('protocolVersion','2024-11-05'),'capabilities':{'tools':{}},'serverInfo':{'name':'fstudio','version':'0.3.0'},'instructions':'No device connections, GUI, downloads, full native build or simulator tools. Vendor reference lookup works offline. Optional editor context search uses only fixed loopback and verified work copies. Edits require scratch copy and native editor resave/build.'}
+ if method=='initialize':result={'protocolVersion':params.get('protocolVersion','2024-11-05'),'capabilities':{'tools':{}},'serverInfo':{'name':'fstudio','version':'0.6.0'},'instructions':'No device connections, GUI, downloads, full native build or simulator tools. Vendor reference lookup works offline. Optional editor context search uses only fixed loopback and verified work copies. Edits require scratch copy and native editor resave/build.'}
  elif method=='tools/list':result={'tools':TOOLS}
  elif method=='ping':pass
  elif method=='tools/call':

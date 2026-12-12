@@ -39,6 +39,30 @@ class ProjectToolsTests(unittest.TestCase):
             self.assertEqual(detail['properties'], [{'path':'/LabelContent[1]', 'value':'Пуск'}])
             self.assertEqual(m.fingerprint(p), before)
 
+    def test_exact_address_usage_matches_fields_on_same_binding(self):
+        screen = self.p / self.rel
+        root = m.xml(screen)
+        control = root.find(m.Q('Graphicses'))[0]
+        for number, register, device in [('123', '4', 'PLC-A'),
+                                          ('123', '5', 'PLC-B'),
+                                          ('1123', '4', 'PLC-B')]:
+            raw = m.ET.SubElement(control.find(m.Q('ReadAddress')), m.Q('Raw'))
+            for key, value in [('MainAddress', number), ('RegisterId', register),
+                               ('DeviceId', device)]:
+                m.ET.SubElement(raw, m.Q(key)).text = value
+        m.atomic_xml(screen, root)
+        before = m.SHA(screen)
+        args = dict(project_path=str(self.p), address='123', register_id='4')
+        run = lambda **filters: m.dispatch('fstudio_address_usage', dict(args, **filters))
+        self.assertEqual(run()['total_bindings'], 2)
+        self.assertEqual(run(device_id='PLC-B')['total'], 0)
+        self.assertEqual(run(offset=1)['results'], [])
+        result = run(device_id='PLC-A', screen='s1')
+        self.assertEqual(result['total'], 1)
+        self.assertEqual(result['results'][0]['addresses'][0]['property_path'],
+                         '/ReadAddress[1]/Raw[2]')
+        self.assertEqual(m.SHA(screen), before)
+
     def test_macro_search_line_numbers_and_validation(self):
         p = self.prepared()
         r = m.dispatch('fstudio_project_search', dict(project_path=str(p), query='return', kind='macros'))
